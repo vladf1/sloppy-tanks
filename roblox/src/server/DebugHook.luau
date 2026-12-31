@@ -16,6 +16,9 @@
 -- `weapon` (Rocket by default) from it, `seconds` apart, as a player's gun does; it
 -- returns the tank's id and fires in the background.
 --
+-- `SloppyDebug:Invoke("place", x, z, degrees)` sets the player's tank down at (x, z)
+-- metres, as the web page's `place` does.
+--
 -- `SloppyDebug:Invoke("calm", on)` holds the bots still, neither moving nor firing, as
 -- the web page's `calm` does for its captures; the field's cover still takes damage.
 
@@ -27,6 +30,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
+local Relief = require(Shared.Relief)
 
 local Driving = require(Shared.Driving)
 
@@ -84,7 +88,12 @@ function commands.strike(
 				task.wait(seconds or 1)
 			end
 			-- The round's own impact, as a shell's end draws it (no shell flies, so no id).
-			ShotEnd:FireAllClients({ id = 0, position = at, how = "hit", weapon = round })
+			ShotEnd:FireAllClients({
+				id = 0,
+				position = Relief.lift(at),
+				how = "hit",
+				weapon = round,
+			})
 			Arena.damage(cover, amount, at, { weapon = round })
 		end
 	end)
@@ -120,7 +129,8 @@ function commands.shoot(
 	end
 	local aim = math.atan2(tx - x, tz - z)
 	local pivot = model:GetPivot()
-	model:PivotTo(CFrame.new(x * M, pivot.Y, z * M) * Driving.orientation(aim))
+	local over = Relief.level(pivot.Position).Y
+	model:PivotTo(Relief.frame(x * M, z * M, Driving.orientation(aim), over))
 	-- Its tracks hold it there, facing the target: the hull's AlignOrientation kept the
 	-- spawn heading and turned it back.
 	Driving.apply(model, { heading = aim, velocity = Vector2.zero })
@@ -204,6 +214,16 @@ function commands.finish()
 	commands.knockout()
 	Match.step(Config.Match.roundTime)
 	return Match.phase() == "over"
+end
+
+function commands.place(x: number, z: number, degrees: number?): boolean
+	for _, tank in Tanks.list do
+		if tank.player and tank.alive then
+			Tanks.place(tank, x * M, z * M, math.rad(degrees or 0))
+			return true
+		end
+	end
+	return false
 end
 
 function commands.calm(on: boolean?)

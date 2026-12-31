@@ -26,6 +26,7 @@ local Config = require(Shared.Config)
 local PlayerInput = require(Shared.PlayerInput)
 local TouchInput = require(Shared.TouchInput)
 local TouchAim = require(Shared.TouchAim)
+local Relief = require(Shared.Relief)
 local AimGuide = require(script.Parent.AimGuide)
 local FirstPerson = require(script.Parent.FirstPerson)
 
@@ -410,7 +411,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 			local at = AimGuide.project(
 				camera,
 				Controls.overheadView,
-				Vector3.new(pos.X, Config.Camera.aimPlaneHeight, pos.Z)
+				Relief.lift(Vector3.new(pos.X, Config.Camera.aimPlaneHeight, pos.Z))
 			)
 			local ground = groundPoint(camera, Vector2.new(at.X, at.Y) + knob.Unit)
 			if ground then

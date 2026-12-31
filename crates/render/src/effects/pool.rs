@@ -13,6 +13,7 @@ use sloppy_core::scene::Material;
 
 use crate::draw_list::InstanceRecord;
 use crate::presentation::posing::euler_xyz;
+use crate::relief::Lay;
 
 /// What a pool draws and how. Pools cast no shadows and also draw in the planar
 /// water reflection (Three's default layer).
@@ -25,6 +26,8 @@ pub struct PoolDesc {
     pub capacity: u32,
     pub render_order: i32,
     pub receive_shadow: bool,
+    /// How its records take the ground's relief.
+    pub lay: Lay,
 }
 
 impl PoolDesc {
@@ -49,6 +52,7 @@ pub fn pool(
         capacity: capacity as u32,
         render_order: 0,
         receive_shadow: false,
+        lay: Lay::default(),
     }
 }
 

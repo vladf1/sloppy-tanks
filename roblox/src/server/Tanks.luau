@@ -16,6 +16,7 @@ local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
 local Ramming = require(Shared.Ramming)
+local Relief = require(Shared.Relief)
 local Solo = require(Shared.Solo)
 local Spawn = require(Shared.Spawn)
 local TankVisuals = require(Shared.TankVisuals)
@@ -261,10 +262,11 @@ function Tanks.ofPart(instance: Instance): Tank?
 	return Tanks.byModel(node)
 end
 
+-- Where `tank` is for the rules: its hull's middle over the level plane (Relief).
 function Tanks.position(tank: Tank): Vector3?
 	local model = tank.model
 	local hull = model and model.PrimaryPart
-	return hull and hull.Position
+	return hull and Relief.level(hull.Position)
 end
 
 local SIGHT_HEIGHT = 1 * M -- simulation.rs `visible` casts this high over the ground
@@ -481,6 +483,8 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	local at = reinforcement or chooseSpawn(tank, heading)
 	tank.openingSlot = nil
 	local model = TankModel.build(tank.vehicle, tank.team, at, heading)
+	local hull = model.PrimaryPart :: BasePart
+	Driving.stand(model, heading, hull.Position.Y - at.Y)
 	model:SetAttribute("TankId", tank.id)
 	model:SetAttribute("DisplayName", tank.name)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
@@ -676,7 +680,7 @@ end
 local function release(root: BasePart)
 	root.Massless = false
 	root.CanCollide = true
-	root.CollisionGroup = "Tanks"
+	root.CollisionGroup = if Relief.active then "Wreck" else "Tanks"
 	root.Anchored = false
 	local props = root.CustomPhysicalProperties
 	root.CustomPhysicalProperties = PhysicalProperties.new(
@@ -858,7 +862,9 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 					origin.Z + side * separation * throwZ - drop
 				)
 				release(root)
-				local flight = throw(root, x, z, peak, spin, ground)
+				-- It comes down as far under or over the hull's foot as the ground does.
+				local fall = Relief.height(x * M, z * M) - Relief.height(origin.X * M, origin.Z * M)
+				local flight = throw(root, x, z, peak, spin, ground + fall)
 				table.insert(pieces, root)
 				longest = math.max(longest, flight)
 			end
@@ -1014,7 +1020,7 @@ function Tanks.kill(
 	local model = victim.model
 	Effect:FireAllClients({
 		kind = "tankDeath",
-		position = position,
+		position = Relief.lift(position),
 		team = victim.team,
 		model = model,
 		burnout = burnout,
@@ -1179,6 +1185,7 @@ local HULL_CHECK_INTERVAL = 0.25 -- seconds
 local HULL_SPEED_ALLOWANCE = 1.5 -- times the boosted top speed, for replication jitter
 local HULL_CHECK_SLACK = 3 * M -- studs
 local MAX_HULL_HEIGHT = 6 * M -- studs above the ground
+local HULL_RELEASE = 0.3 * M -- studs driven between checks before the server's pull lets go
 local MIN_HULL_HEIGHT = -1 * M -- studs: the hull's centre a metre under the ground
 type HullCheck = { model: Model, cframe: CFrame, clock: number }
 -- Weak keys: a removed tank's entry goes with its record.
@@ -1202,7 +1209,7 @@ local function checkOwnedHull(tank: Tank, t: number)
 	local stats = Config.Vehicles[tank.vehicle]
 	local topSpeed = stats.speed * Config.Driving.speedBoost * HULL_SPEED_ALLOWANCE
 		+ Config.Combat.blastImpulse * 2
-	local position = hull.Position
+	local position = Relief.level(hull.Position)
 	local moved = ((position - check.cframe.Position) * Vector3.new(1, 0, 1)).Magnitude
 	local half = Arena.half()
 	local plausible = position.X == position.X
@@ -1212,6 +1219,13 @@ local function checkOwnedHull(tank: Tank, t: number)
 		and position.Y <= MAX_HULL_HEIGHT
 		and position.Y >= MIN_HULL_HEIGHT
 	if plausible then
+		-- The client moves the pull that holds its hull on rolling ground. The server's
+		-- copy still aims at the spawn's height: were the hull ever handed back to the
+		-- server, it would drag it there, under a hill, so it lets go once the hull drives.
+		local stand = hull:FindFirstChild("Stand") :: AlignPosition?
+		if stand and stand.Enabled and moved > HULL_RELEASE then
+			stand.Enabled = false
+		end
 		check.cframe = hull.CFrame
 	else
 		model:PivotTo(check.cframe)
@@ -1219,6 +1233,25 @@ local function checkOwnedHull(tank: Tank, t: number)
 		hull.AssemblyAngularVelocity = Vector3.zero
 	end
 	check.clock = t
+end
+
+-- Set a living tank down at (x, z) studs, its hull square on the ground, for Studio's
+-- checks (DebugHook). A player's hull is taken from its client for the move, which the
+-- owned-hull check would undo.
+function Tanks.place(tank: Tank, x: number, z: number, heading: number)
+	local model = tank.model
+	local hull = model and model.PrimaryPart
+	if not tank.alive or not model or not hull then
+		return
+	end
+	hull:SetNetworkOwner(nil)
+	local over = Relief.level(model:GetPivot().Position).Y
+	model:PivotTo(Relief.frame(x, z, Driving.orientation(heading), over))
+	hull.AssemblyLinearVelocity = Vector3.zero
+	hull.AssemblyAngularVelocity = Vector3.zero
+	Driving.apply(model, { heading = heading, velocity = Vector2.zero })
+	hullChecks[tank] = nil
+	task.delay(0.3, Tanks.assertOwner, tank)
 end
 
 function Tanks.ofPlayer(player: Player): Tank?

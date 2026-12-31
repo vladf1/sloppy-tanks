@@ -85,7 +85,11 @@ local function drumFixture(shared: (string) -> any, path: string)
 		Players = { PlayerRemoving = { Connect = empty } },
 		ReplicatedStorage = {
 			WaitForChild = function()
-				return { Config = shared("Config"), CoverMotion = shared("CoverMotion") }
+				return {
+					Config = shared("Config"),
+					CoverMotion = shared("CoverMotion"),
+					Relief = shared("Relief"),
+				}
 			end,
 		},
 	}

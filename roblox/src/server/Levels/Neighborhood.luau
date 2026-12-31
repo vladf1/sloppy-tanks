@@ -12,7 +12,9 @@
 --
 -- Every cover keeps its box as what tanks and shells meet: an invisible "Hitbox" of the
 -- box's exact size, the drawing inside or on it neither colliding nor answering queries.
--- The paving is paint over the flat floor, as in the original.
+-- The rules' floor is flat; the ground that is seen climbs over it (Relief), and the
+-- exported scenery and covers carry its shape. The paving built here is the flat stand-in
+-- for that scenery, shown only while the exported meshes are missing.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 

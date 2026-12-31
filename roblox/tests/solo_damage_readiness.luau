@@ -57,8 +57,11 @@ return function(test, _, root)
 			end,
 			PreloadAsync = function(_, parts)
 				requests += 1
-				assert(mode == "failed" and #parts == 1 and parts[1] == a, "unexpected typed retry")
-				statusA = "Success"
+				assert(#parts <= 2 and table.find(parts, a), "unexpected typed retry")
+				assert(mode == "failed" or mode == "stalled" or mode == "abandon")
+				if mode == "failed" then
+					statusA = "Success"
+				end
 			end,
 		}
 		local config =
@@ -115,6 +118,11 @@ return function(test, _, root)
 		if mode == "handoff" or mode == "stalled" or mode == "abandon" then
 			local worker
 			context.task.spawn = function(fn)
+				if worker then
+					-- A retry beside the watcher.
+					fn()
+					return
+				end
 				worker = coroutine.create(fn)
 				assert(coroutine.resume(worker), "could not start the damage watcher")
 			end
@@ -161,28 +169,28 @@ return function(test, _, root)
 					now += 1
 					if now == 30 then
 						statusB = "Success"
-					elseif now == 42 then
-						statusA = "Success"
 					end
 					if now == 22 then
 						assert(not clock.stalled(now), "shortened house replication")
-					elseif now == 39 then
-						assert(not clock.stalled(now), "a new success did not extend the wait")
-					elseif now == 40 then
-						assert(clock.recovery(now, true) == "field", "missing damage recovery")
 					end
+					assert(now > 25 or requests == 0, "asked again for a fresh request")
 					assert(coroutine.resume(worker))
 				end
 				local ready = assets.waitForSoloField(view, function()
-					return mode == "abandon" and now >= 41
+					return mode == "abandon" and now >= 36
 				end, arena, "Balanced", 2)
-				assert(requests == 0 and failures == 0 and coroutine.status(worker) == "dead")
+				assert(
+					requests >= 3
+						and requests <= 7
+						and failures == 0
+						and coroutine.status(worker) == "dead"
+				)
 				if mode == "abandon" then
-					assert(not ready and now == 41, "abandoned wait still deployed")
+					assert(not ready and now == 36, "abandoned wait still deployed")
 				else
 					assert(
-						ready and now == 43 and not clock.stalled(now),
-						"missed late recovery or quiet check"
+						ready and now >= 38 and now <= 39 and not clock.stalled(now),
+						"one stuck damage file held the launch until " .. now
 					)
 				end
 				return
@@ -278,12 +286,9 @@ return function(test, _, root)
 	test("reserved Solo rechecks field art during its damage handoff", function()
 		run("reenter")
 	end)
-	test(
-		"Solo offers recovery after ten silent seconds of registered assets, then resumes",
-		function()
-			run("stalled")
-		end
-	)
+	test("Solo asks again for a stuck damage file, then starts without it", function()
+		run("stalled")
+	end)
 	test("Solo abandons the stalled damage wait when the player rejoins", function()
 		run("abandon")
 	end)

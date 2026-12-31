@@ -21,6 +21,7 @@ local Controls = require(script.Parent.Controls)
 local Effects = require(script.Parent.Effects)
 local Sounds = require(script.Parent.Sounds)
 local FirstPerson = require(script.Parent.FirstPerson)
+local Guns = require(script.Parent.Guns)
 local Hud = require(script.Parent.Hud)
 local HouseSkinHandoff = require(script.Parent.HouseSkinHandoff)
 local HouseWarmup = require(script.Parent.HouseWarmup)
@@ -224,7 +225,9 @@ RunService.RenderStepped:Connect(function(dt: number)
 		end
 		if model == own then
 			-- Heading into the seat, the turret follows the look from the flight's start.
-			TankModel.aim(model, if FirstPerson.seatWanted then FirstPerson.yaw else lastAim)
+			local yaw = if FirstPerson.seatWanted then FirstPerson.yaw else lastAim
+			TankModel.aim(model, yaw)
+			Guns.lay(model, yaw, dt)
 			continue
 		end
 		local target = model:GetAttribute("Aim")
@@ -235,7 +238,9 @@ RunService.RenderStepped:Connect(function(dt: number)
 		shown = if shown then shown + Driving.angleDelta(shown, target) * follow else target
 		shownAim[model] = shown
 		TankModel.aim(model, shown)
+		Guns.lay(model, shown, dt)
 	end
+	Guns.prune(folder)
 	for model in shownAim do
 		if model.Parent ~= folder then
 			shownAim[model] = nil

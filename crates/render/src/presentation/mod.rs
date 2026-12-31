@@ -23,6 +23,7 @@ pub mod model_catalog;
 pub mod models;
 pub mod posing;
 pub mod preparation;
+pub mod shell_flight;
 pub mod shell_path;
 pub mod suspension;
 pub mod theme;

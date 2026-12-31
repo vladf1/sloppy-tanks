@@ -16,6 +16,7 @@ local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Hunter = require(Shared.Hunter)
 local Navigation = require(Shared.Navigation)
+local Relief = require(Shared.Relief)
 
 local Arena = require(script.Parent.Arena)
 local Pickups = require(script.Parent.Pickups)
@@ -250,7 +251,8 @@ local function prepareNavigation()
 		end
 		-- A fallen member may roll or disappear. Only steering sees debris.
 		navOverlap.FilterDescendantsInstances = { Arena.coverFolder, Arena.stumpFolder }
-		navOverlap.CollisionGroup = "Tanks"
+		-- On rolling ground the paths, on the rules' level plane, meet the level copies.
+		navOverlap.CollisionGroup = if Relief.active then "Default" else "Tanks"
 		hunterWorld.half = Arena.half()
 		grid = Navigation.new(hunterWorld.half, hunterWorld.blocked)
 	end
@@ -276,7 +278,8 @@ local function steer(brain: Brain, model: Model, hull: BasePart, move: Vector2, 
 			local hit = workspace:Blockcast(
 				CFrame.lookAt(origin, origin + toward),
 				size,
-				toward * length,
+				-- Along the ground, over a rise or down into a dip.
+				Relief.lift(origin + toward * length) - Relief.lift(origin),
 				steerRay
 			)
 			return if hit then hit.Distance else length

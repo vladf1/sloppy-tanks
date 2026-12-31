@@ -33,6 +33,7 @@ use super::wood_chips::{
     MAX_BOARDS, MAX_LUMPS, MAX_SCRAPS, MAX_STRAW, MAX_WOOD_CHIPS, board_mesh, lump_mesh,
     scrap_mesh, splinter_mesh, straw_mesh,
 };
+use crate::relief::Lay;
 
 /// Tread marks draw after the ground decals they lie on (`renderOrder = 1`),
 /// and blast decals with them; smoke draws over both, glows over the smoke.
@@ -90,6 +91,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     };
     pools.push(PoolDesc {
         render_order: TRACK_RENDER_ORDER,
+        lay: Lay::Sloped,
         ..PoolDesc::new("track marks", ground_quad(), track, TRACK_CAPACITY)
     });
     let dust_quad = Arc::new(plane_geometry(1.0, 1.0));
@@ -124,25 +126,34 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     });
     for kind in PROJECTILE_ORDER {
         let model = projectile_model(kind);
-        pools.push(pool(
-            "projectile bodies",
-            &Arc::new(model.body),
-            &body,
-            PROJECTILE_CAPACITY,
-        ));
-        pools.push(pool(
-            "projectile team bands",
-            &Arc::new(model.team),
-            &team,
-            PROJECTILE_CAPACITY,
-        ));
-        if let Some(exhaust) = model.exhaust {
-            pools.push(pool(
-                "projectile flames",
-                &Arc::new(exhaust),
-                &flame,
+        pools.push(PoolDesc {
+            lay: Lay::Placed,
+            ..pool(
+                "projectile bodies",
+                &Arc::new(model.body),
+                &body,
                 PROJECTILE_CAPACITY,
-            ));
+            )
+        });
+        pools.push(PoolDesc {
+            lay: Lay::Placed,
+            ..pool(
+                "projectile team bands",
+                &Arc::new(model.team),
+                &team,
+                PROJECTILE_CAPACITY,
+            )
+        });
+        if let Some(exhaust) = model.exhaust {
+            pools.push(PoolDesc {
+                lay: Lay::Placed,
+                ..pool(
+                    "projectile flames",
+                    &Arc::new(exhaust),
+                    &flame,
+                    PROJECTILE_CAPACITY,
+                )
+            });
         }
     }
     pools.push(pool(
@@ -160,18 +171,24 @@ pub fn pool_descs() -> Vec<PoolDesc> {
         tone_mapped: false,
         ..Material::basic(color)
     };
-    pools.push(PoolDesc::new(
-        "laser halos",
-        cylinder_geometry(0.045, 0.045, 1.0, 5),
-        beam(laser, 0.5),
-        LASER_CAPACITY,
-    ));
-    pools.push(PoolDesc::new(
-        "laser cores",
-        cylinder_geometry(0.014, 0.014, 1.0, 5),
-        beam(0xffffff, 1.0),
-        LASER_CAPACITY,
-    ));
+    pools.push(PoolDesc {
+        lay: Lay::Span,
+        ..PoolDesc::new(
+            "laser halos",
+            cylinder_geometry(0.045, 0.045, 1.0, 5),
+            beam(laser, 0.5),
+            LASER_CAPACITY,
+        )
+    });
+    pools.push(PoolDesc {
+        lay: Lay::Span,
+        ..PoolDesc::new(
+            "laser cores",
+            cylinder_geometry(0.014, 0.014, 1.0, 5),
+            beam(0xffffff, 1.0),
+            LASER_CAPACITY,
+        )
+    });
     pools.push(PoolDesc::new(
         "laser mounts",
         cylinder_geometry(0.15, 0.15, 0.12, 8),
@@ -272,6 +289,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     });
     pools.push(PoolDesc {
         render_order: TRACK_RENDER_ORDER,
+        lay: Lay::Spread,
         ..PoolDesc::new(
             "blast rings",
             ground_quad(),
@@ -285,6 +303,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     // Under the fire and smoke, which must stay as dense as they are.
     pools.push(PoolDesc {
         render_order: TRACK_RENDER_ORDER,
+        lay: Lay::Light,
         ..PoolDesc::new(
             "ground lights",
             ground_quad(),
@@ -298,6 +317,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     });
     pools.push(PoolDesc {
         render_order: FLAME_RENDER_ORDER,
+        lay: Lay::Sloped,
         ..PoolDesc::new(
             "wreck flames",
             super::wreck_fire::plume_mesh(),
@@ -317,6 +337,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     });
     pools.push(PoolDesc {
         render_order: PUFF_RENDER_ORDER,
+        lay: Lay::Puff,
         ..PoolDesc::new(
             PUFF_POOL,
             plane_geometry(2.0, 2.0),
@@ -331,6 +352,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     });
     pools.push(PoolDesc {
         render_order: STREAK_RENDER_ORDER,
+        lay: Lay::Streak,
         ..PoolDesc::new(
             "streaks",
             plane_geometry(1.0, 1.0),

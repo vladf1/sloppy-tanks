@@ -17,8 +17,9 @@
 //! walls. The lots' walls are cover
 //! ([`crate::sim::senda_yards`]); [`yard_wall`] draws them.
 //!
-//! The paving is drawn, not collided: tanks drive on the arena's flat floor, and the
-//! slabs stand a few centimetres proud of the grass as the village roads float.
+//! The paving is drawn, not collided: the simulation's tanks drive on a level plane, and
+//! all of this is draped over the tract's ground ([`crate::sim::senda_terrain`]), the
+//! slabs a few centimetres proud of the grass as the village roads float.
 
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
@@ -63,6 +64,7 @@ use super::model_primitives::{
     CYLINDER_METALNESS, DEFAULT_ROUGHNESS, box_part, cylinder_part, material, paint, put, rotated,
     shadow_receiver, shadowed,
 };
+use super::senda_drape::drape;
 use super::senda_hills::Hills;
 use super::spawn_pads::create_spawn_pads;
 use super::tree_models::{TreeDetail, TreeShape, leafy_shrub, tree_model};
@@ -72,8 +74,8 @@ use super::village_ground::fbm;
 const STREET_HALF_WALK: f64 = crate::sim::senda_layout::STREET_HALF + PARKWAY + SIDEWALK;
 /// How far the grass reaches across, centred on the arena (m), past the hills' crests,
 /// and its vertices' spacing (m).
-const GROUND_EXTENT: f64 = 340.0;
-const GROUND_STEP: f64 = 2.75;
+const GROUND_EXTENT: f64 = 342.0;
+const GROUND_STEP: f64 = 3.0;
 /// Paving colours: asphalt weathered to the even grey of the tract's streets (about
 /// two thirds as bright as the sidewalk), sidewalk and kerb concrete, driveways a warmer,
 /// slightly darker broom-finished concrete, and Senda Parkway's raised median, bark mulch under its
@@ -664,12 +666,18 @@ pub fn senda_scenery() -> Node {
             }
         }
     }
+    // Over the ground first: a tree stands upright on it, by its own foot.
+    drape(&mut standing, 1.0);
     batch_in_cells(&mut standing, STANDING_CELL);
+    drape(&mut design, 1.0);
     design.children.push(standing);
     design.scale = DVec3::splat(SENDA_SCALE);
+    let mut pads = Node::group("");
+    pads.children.push(create_spawn_pads(SENDA_SCALE));
+    drape(&mut pads, SENDA_SCALE);
     let mut root = Node::group("senda-scenery");
     root.children.push(design);
-    root.children.push(create_spawn_pads(SENDA_SCALE));
+    root.children.push(pads);
     root
 }
 

@@ -18,6 +18,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local MeshData = require(Shared.MeshData)
 local Net = require(Shared.Net)
+local Relief = require(Shared.Relief)
 local TreeMotion = require(Shared.TreeMotion)
 
 local FallenPieces = require(script.Parent.FallenPieces)
@@ -91,6 +92,11 @@ function TreeFall.has(mapId: string, cover: any): boolean
 	return cover.model:GetAttribute("Dressed") == true
 		and #named(cover.model, "rooted-stump") > 0
 		and treeData(mapId, cover.id) ~= nil
+end
+
+-- Where the cover stands on the ground, at shell height over it.
+local function standing(cover: any): Vector3
+	return cover.position + Vector3.new(0, cover.def.y * M, 0)
 end
 
 local function away(from: Vector3, at: Vector3): Vector3
@@ -206,7 +212,7 @@ function TreeFall.hit(mapId: string, cover: any, from: Vector3, debris: Instance
 	for bough = 1, stage do
 		shed(cover, bough, debris, retire)
 	end
-	local _, pivot = TreeMotion.cut(cover.position, tree.stump)
+	local _, pivot = TreeMotion.cut(standing(cover), tree.stump)
 	event("treeHit", cover, tree, from, pivot)
 end
 
@@ -229,7 +235,7 @@ function TreeFall.fell(options: {
 		return nil
 	end
 	local model = cover.model
-	local ground, pivot = TreeMotion.cut(cover.position, tree.stump)
+	local ground, pivot = TreeMotion.cut(standing(cover), tree.stump)
 	local stump = Instance.new("Model")
 	stump.Name = "Stump"
 	for _, name in { "rooted-stump", "exposed-wood" } do
@@ -252,6 +258,12 @@ function TreeFall.fell(options: {
 	block.CanTouch = false
 	block.CollisionGroup = "Stump"
 	block.Parent = stump
+	if Relief.active then
+		local level = block:Clone()
+		level.CollisionGroup = "Level"
+		level.CFrame -= Vector3.new(0, cover.def.y * M, 0)
+		level.Parent = stump
+	end
 	stump.Parent = options.keep
 
 	-- What falls: the trunk and crown and the boughs it still has, carried by a log.

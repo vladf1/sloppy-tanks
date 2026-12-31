@@ -25,6 +25,7 @@ local BlastLook = require(Shared.BlastLook)
 local Config = require(Shared.Config)
 local ImageAssets = require(Shared.ImageAssets) :: { [string]: { id: number, hash: string } }
 local PerfTier = require(Shared.PerfTier)
+local Relief = require(Shared.Relief)
 
 local BlastDebris = require(script.Parent.BlastDebris)
 local GroundHeight = require(script.Parent.GroundHeight)
@@ -767,6 +768,11 @@ local function groundY(x: number, z: number, above: number): number
 	return GroundHeight.at(x, z, above) or 0
 end
 
+-- The frame of a flat mark reaching `reach` studs about (x, z) on ground `y`.
+local function groundLie(x: number, z: number, y: number, reach: number): CFrame
+	return if Relief.active then Relief.lay(x, z, reach) else CFrame.new(x, y, z)
+end
+
 -- Leave a scorch of `diameter` (m) at (x, z) studs on ground `y` (`stain`), in the
 -- ground's `dust` (linear), turned by `phase`; the oldest makes room.
 local function scorch(
@@ -806,12 +812,13 @@ local function scorch(
 	local lift = BlastLook.SCORCH_HEIGHT * M
 		+ (scorchSequence % BlastLook.MAX_SCORCHES) * SCORCH_STEP
 	local turn = CFrame.Angles(0, phase, 0)
+	local lie = groundLie(x, z, y, width / 2)
 	for i, layer in SCORCH_LAYERS do
 		local part = e.parts[i]
 		local span = width * layer.span
-		local top = y + lift + (i - 1) * SCORCH_LAYER_STEP
 		part.Size = Vector3.new(span, DECAL_THICKNESS, span)
-		part.CFrame = CFrame.new(x, top - DECAL_THICKNESS / 2, z) * turn
+		local top = lift + (i - 1) * SCORCH_LAYER_STEP
+		part.CFrame = lie * CFrame.new(0, top - DECAL_THICKNESS / 2, 0) * turn
 		local color = layer.color
 		if color then
 			e.decals[i].Color3 = color3(color)
@@ -988,7 +995,9 @@ end
 local function placeRing(p: Part, rig: Rig, radius: number, peak: number)
 	local width = 2 * radius * peak / RING_TEXTURE_PEAK * M
 	p.Size = Vector3.new(width, DECAL_THICKNESS, width)
-	p.CFrame = rig.anchor.CFrame * CFrame.new(0, BlastLook.RING_HEIGHT * M - DECAL_THICKNESS / 2, 0)
+	local at = rig.anchor.Position
+	p.CFrame = groundLie(at.X, at.Z, at.Y, radius * M)
+		* CFrame.new(0, BlastLook.RING_HEIGHT * M - DECAL_THICKNESS / 2, 0)
 end
 
 local function retire(rig: Rig)

@@ -16,6 +16,7 @@ use super::backend::{FrameGroups, InstanceStore};
 use super::{RECORD_SIZE, Renderer};
 use crate::draw_list::SHADOW_VIEW;
 use crate::effects::pool::{PoolBuffer, PoolDesc};
+use crate::relief::{Lay, Relief};
 
 /// Unchanged records an upload may carry to save a call. Native wgpu stages each
 /// `write_buffer` in a buffer of its own (about 2 µs on Metal, the time it takes to copy
@@ -35,6 +36,7 @@ pub(super) struct PoolEntry {
     pub class: u32,
     pub material: u32,
     pub render_order: i32,
+    pub lay: Lay,
     /// Instances drawn (the pool's live record count at the last sync).
     pub count: u32,
     pub records: InstanceStore,
@@ -65,6 +67,7 @@ impl Renderer {
             class: u32::MAX,
             material,
             render_order: desc.render_order,
+            lay: desc.lay,
             count: 0,
             records,
             groups,
@@ -85,17 +88,30 @@ impl Renderer {
         PoolId { index, generation }
     }
 
-    /// Upload the records an effect changed and set the drawn count.
-    pub fn sync_pool(&mut self, id: PoolId, records: &mut PoolBuffer) {
+    /// Upload the records an effect changed, raised over the ground's `relief`, and set
+    /// the drawn count.
+    pub fn sync_pool(&mut self, id: PoolId, records: &mut PoolBuffer, relief: Relief) {
         let Some(entry) = self.pools.get_mut(id.index, id.generation) else {
             records.take_dirty(|_, _| {});
             return;
         };
         // A pool buffer and its GPU store share one capacity, so every record fits.
         entry.count = records.len() as u32;
-        let (gpu, store) = (&self.gpu, &entry.records);
+        let (gpu, store, lay) = (&self.gpu, &entry.records, entry.lay);
+        if relief.is_flat() {
+            records.take_dirty_joining(UPLOAD_JOIN_GAP, |first, slice| {
+                store.write(gpu, first, slice)
+            });
+            return;
+        }
+        let raised = &mut self.raised_records;
         records.take_dirty_joining(UPLOAD_JOIN_GAP, |first, slice| {
-            store.write(gpu, first, slice)
+            raised.clear();
+            raised.extend_from_slice(slice);
+            for record in raised.iter_mut() {
+                relief.raise_record(lay, record);
+            }
+            store.write(gpu, first, raised)
         });
     }
 

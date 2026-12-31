@@ -10,7 +10,9 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Config = require(ReplicatedStorage:WaitForChild("Shared").Config)
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local Relief = require(Shared.Relief)
 
 local M = Config.M
 
@@ -429,7 +431,7 @@ local function step(dt: number)
 		end
 		-- The pile clears from the top: a piece lying higher goes sooner.
 		if not piece.kept then
-			local height = math.max(0, root.Position.Y / M)
+			local height = math.max(0, Relief.level(root.Position).Y / M)
 			local lies =
 				math.max(piece.life - height * CLEAR_TOP_FIRST, CLEANUP_SECONDS + CLEAR_TOP_FIRST)
 			if age >= math.min(lies, piece.deadline) - CLEANUP_SECONDS then

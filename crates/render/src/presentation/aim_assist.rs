@@ -23,6 +23,7 @@ use sloppy_core::sim::tank_dimensions::tank_hull;
 
 use super::view_settings::AIM_PLANE_HEIGHT;
 use crate::camera::PerspectiveCamera;
+use crate::relief::Relief;
 
 /// The share of a target's travel during the shell's flight that the aim leads by: a
 /// good bot leads by 0.65 (`ai.rs`), and a full lead would make every straight run a hit.
@@ -130,12 +131,13 @@ impl AimAssist {
     }
 
     /// The aim for `mode` from the viewer of `state`, seen through the overhead
-    /// `camera`; `stick` is the fire stick's direction on screen (x right, y down).
+    /// `camera` over the map's `relief`; `stick` is the fire stick's direction on screen (x right, y down).
     /// `None` while the pointer aims or without a live viewer.
     pub fn aim(
         &mut self,
         state: &RenderState,
         camera: &PerspectiveCamera,
+        relief: Relief,
         mode: AimMode,
         stick: (f64, f64),
     ) -> Option<Assisted> {
@@ -145,7 +147,8 @@ impl AimAssist {
             return None;
         }
         self.candidates.clear();
-        self.candidates.extend(candidates(state, viewer, camera));
+        self.candidates
+            .extend(candidates(state, viewer, camera, relief));
         let from = (viewer.position.x, viewer.position.z);
         match mode {
             AimMode::Pointer | AimMode::CancelledPointer => None,
@@ -166,7 +169,7 @@ impl AimAssist {
                 })
             }
             AimMode::Manual => {
-                let line = stick_bearing(camera, from, stick).unwrap_or(viewer.aim);
+                let line = stick_bearing(camera, relief, from, stick).unwrap_or(viewer.aim);
                 let pulled = pull(line, from, &self.candidates);
                 // A drag onto an enemy makes it the one a later tap fires at.
                 if let Some((target, _)) = pulled {
@@ -211,6 +214,7 @@ fn candidates<'a>(
     state: &'a RenderState,
     viewer: &'a RenderTank,
     camera: &'a PerspectiveCamera,
+    relief: Relief,
 ) -> impl Iterator<Item = Candidate> + 'a {
     let from = (viewer.position.x, viewer.position.z);
     let shell_speed = weapon(viewer.selected_ammo).speed;
@@ -220,7 +224,7 @@ fn candidates<'a>(
         .filter(move |tank| {
             tank.alive && tank.id != viewer.id && tank.team != viewer.team && tank.protection <= 0.0
         })
-        .filter(move |tank| on_screen(camera, (tank.position.x, tank.position.z)))
+        .filter(move |tank| on_screen(camera, relief, (tank.position.x, tank.position.z)))
         .filter_map(move |tank| {
             let at = (tank.position.x, tank.position.z);
             let distance = (at.0 - from.0).hypot(at.1 - from.1);
@@ -265,23 +269,28 @@ fn bearing(from: (f64, f64), to: (f64, f64)) -> f64 {
     (to.0 - from.0).atan2(to.1 - from.1)
 }
 
-fn ndc(camera: &PerspectiveCamera, (x, z): (f64, f64)) -> Vec3 {
-    camera.project(Vec3::new(x as f32, AIM_PLANE_HEIGHT as f32, z as f32))
+fn ndc(camera: &PerspectiveCamera, relief: Relief, (x, z): (f64, f64)) -> Vec3 {
+    camera.project(relief.raise(Vec3::new(x as f32, AIM_PLANE_HEIGHT as f32, z as f32)))
 }
 
-fn on_screen(camera: &PerspectiveCamera, at: (f64, f64)) -> bool {
-    let point = ndc(camera, at);
+fn on_screen(camera: &PerspectiveCamera, relief: Relief, at: (f64, f64)) -> bool {
+    let point = ndc(camera, relief, at);
     let reach = 1.0 + SCREEN_MARGIN;
     point.x.abs() <= reach && point.y.abs() <= reach && (0.0..=1.0).contains(&point.z)
 }
 
-/// The ground bearing the stick's screen direction points along from the tank at
+/// The bearing the stick's screen direction points along over the ground from the tank at
 /// `from`. A screen vector of (x, y) pixels is (x, -y × aspect) in NDC's proportions.
-fn stick_bearing(camera: &PerspectiveCamera, from: (f64, f64), (x, y): (f64, f64)) -> Option<f64> {
+fn stick_bearing(
+    camera: &PerspectiveCamera,
+    relief: Relief,
+    from: (f64, f64),
+    (x, y): (f64, f64),
+) -> Option<f64> {
     let direction = Vec2::new(x as f32, -(y as f32) * camera.aspect).try_normalize()?;
-    let start = ndc(camera, from);
+    let start = ndc(camera, relief, from);
     let probe = Vec2::new(start.x, start.y) + direction * STICK_PROBE;
-    let ground = camera.pick_ground(probe, AIM_PLANE_HEIGHT as f32)?;
+    let ground = relief.pick(camera, probe, AIM_PLANE_HEIGHT as f32)?;
     let to = (f64::from(ground.x), f64::from(ground.z));
     ((to.0 - from.0).hypot(to.1 - from.1) > 1e-6).then(|| bearing(from, to))
 }
@@ -406,24 +415,48 @@ mod tests {
     }
 
     #[test]
+    fn on_a_hillside_the_stick_points_where_it_shows() {
+        let relief = Relief::Senda;
+        // On the bank, which climbs toward -z and along the view.
+        let from = (0.0, -55.0);
+        let mut camera = PerspectiveCamera::new(43.0, 0.1, 500.0);
+        camera.aspect = 1.5;
+        let tank = relief.raise(Vec3::new(from.0 as f32, 0.0, from.1 as f32));
+        camera.look_at(tank + Vec3::new(0.0, 31.0, 24.0), tank);
+        for turn in 0..8 {
+            let (y, x) = (f64::from(turn) * std::f64::consts::FRAC_PI_4).sin_cos();
+            let bearing = stick_bearing(&camera, relief, from, (x, y)).unwrap();
+            let ahead = (from.0 + bearing.sin(), from.1 + bearing.cos());
+            let shown = ndc(&camera, relief, ahead) - ndc(&camera, relief, from);
+            let shown = Vec2::new(shown.x * camera.aspect, -shown.y).normalize();
+            assert!(
+                shown.dot(Vec2::new(x as f32, y as f32)) > 0.98,
+                "{turn}: {shown}"
+            );
+        }
+        // What stands on the hill is on screen, wherever the level floor would be.
+        assert!(on_screen(&camera, relief, from));
+    }
+
+    #[test]
     fn tracking_aims_at_the_nearest_enemy_and_holds_it() {
         let (mut state, camera) = scene(&[(2, 0.0, 20.0), (3, 12.0, 0.0)], Vec::new());
         let mut assist = AimAssist::default();
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(aim.target, Some(3));
         assert!((aim.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
         // Slightly further than the other now: still held.
         state.tanks[2].position.x = 22.0;
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(aim.target, Some(3));
         // Clearly further: the nearer one takes over.
         state.tanks[2].position.x = 35.0;
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(aim.target, Some(2));
     }
@@ -444,7 +477,7 @@ mod tests {
         state.tanks[4].protection = 2.0;
         let mut assist = AimAssist::default();
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(
             aim.target, None,
@@ -455,7 +488,7 @@ mod tests {
         state.covers[0].h = 0.6;
         state.covers[0].position.y = 0.3;
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(aim.target, Some(3));
     }
@@ -467,13 +500,13 @@ mod tests {
         state.tanks.push(tank(4, Team::Blue, 0.0, 6.0));
         let mut assist = AimAssist::default();
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(aim.target, Some(3));
         // Out of the lane, it hides nothing.
         state.tanks[3].position.x = 5.0;
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(aim.target, Some(2));
     }
@@ -488,7 +521,7 @@ mod tests {
         };
         let mut assist = AimAssist::default();
         let aim = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         let flight = 20.0 / weapon(state.tanks[0].selected_ammo).speed;
         let (x, _) = aim.reticle.unwrap();
@@ -501,7 +534,7 @@ mod tests {
         let mut assist = AimAssist::default();
         // Screen right is the world's -x for a camera looking toward +z.
         let right = assist
-            .aim(&state, &camera, AimMode::Manual, (1.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Manual, (1.0, 0.0))
             .unwrap();
         assert!(
             (right.angle + std::f64::consts::FRAC_PI_2).abs() < 1e-3,
@@ -511,7 +544,7 @@ mod tests {
         assert_eq!(right.target, None);
         // Screen up is the world's +z. The enemy 3 m off that line pulls only partway.
         let up = assist
-            .aim(&state, &camera, AimMode::Manual, (0.0, -1.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Manual, (0.0, -1.0))
             .unwrap();
         assert!(up.angle > 0.0 && up.angle < 3.0_f64.atan2(25.0));
         assert_eq!(
@@ -524,12 +557,12 @@ mod tests {
         // over one a little nearer.
         let (state, camera) = scene(&[(2, 1.0, 25.0), (3, 20.0, 0.0)], Vec::new());
         let on = assist
-            .aim(&state, &camera, AimMode::Manual, (0.0, -1.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Manual, (0.0, -1.0))
             .unwrap();
         assert_eq!(on.target, Some(2));
         assert!((on.angle - 1.0_f64.atan2(25.0)).abs() < 1e-9);
         let tap = assist
-            .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
+            .aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(tap.target, Some(2));
     }
@@ -547,7 +580,7 @@ mod tests {
                 state.tanks[1].velocity.x = -weapon(state.tanks[0].selected_ammo).speed / 4.0;
             }
             let aim = AimAssist::default()
-                .aim(&state, &camera, AimMode::Manual, (0.0, -1.0))
+                .aim(&state, &camera, Relief::Flat, AimMode::Manual, (0.0, -1.0))
                 .unwrap();
             assert!(aim.angle > 0.0 && aim.angle < x.atan2(20.0));
             assert_eq!(aim.target, crossing.then_some(2));
@@ -596,14 +629,14 @@ mod tests {
         let (state, camera) = scene(&[(2, 0.0, 20.0)], Vec::new());
         let mut assist = AimAssist::default();
         assert_eq!(
-            assist.aim(&state, &camera, AimMode::Pointer, (0.0, 0.0)),
+            assist.aim(&state, &camera, Relief::Flat, AimMode::Pointer, (0.0, 0.0)),
             None
         );
         assert_eq!(assist.target, None);
         // The tracked target outlasts pointer frames between touches of the stick.
-        assist.aim(&state, &camera, AimMode::Track, (0.0, 0.0));
+        assist.aim(&state, &camera, Relief::Flat, AimMode::Track, (0.0, 0.0));
         assert_eq!(
-            assist.aim(&state, &camera, AimMode::Pointer, (0.0, 0.0)),
+            assist.aim(&state, &camera, Relief::Flat, AimMode::Pointer, (0.0, 0.0)),
             None
         );
         assert_eq!(assist.target, Some(2));

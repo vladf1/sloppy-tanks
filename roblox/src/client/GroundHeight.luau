@@ -3,6 +3,9 @@
 -- within its horizontal footprint, falling back to a ray down onto `Arena.Ground` if a
 -- map ever adds uneven ground volumes.
 
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Relief = require(Shared.Relief)
+
 local GroundHeight = {}
 
 local params = RaycastParams.new()
@@ -62,6 +65,11 @@ end
 function GroundHeight.at(x: number, z: number, above: number): number?
 	if not current() then
 		return nil
+	end
+	-- The Neighborhood's solid ground is slabs near the ground that is seen, which marks
+	-- lie on.
+	if Relief.active then
+		return Relief.height(x, z)
 	end
 	if flatSlab and flatSlab.Parent then
 		if x >= flatMinX and x <= flatMaxX and z >= flatMinZ and z <= flatMaxZ then

@@ -11,6 +11,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local PerfTier = require(Shared.PerfTier)
+local Relief = require(Shared.Relief)
 local GroundHeight = require(script.Parent.GroundHeight)
 
 local M = Config.M
@@ -286,8 +287,12 @@ local function step(dt: number)
 			local swing = leaf.swing * leaf.rate * math.cos(leaf.age * leaf.rate + leaf.phase) * M
 			leaf.position += (leaf.velocity + leaf.swingDirection * swing) * dt
 			leaf.yaw += leaf.spin * dt
-			if leaf.position.Y <= leaf.ground then
-				leaf.position = Vector3.new(leaf.position.X, leaf.ground, leaf.position.Z)
+			-- On a slope the ground under a leaf is not the ground under its tree.
+			local ground = if Relief.active
+				then Relief.height(leaf.position.X, leaf.position.Z) + REST_HEIGHT * M
+				else leaf.ground
+			if leaf.position.Y <= ground then
+				leaf.position = Vector3.new(leaf.position.X, ground, leaf.position.Z)
 				leaf.rest = REST + math.random() * REST_SPAN
 			end
 			table.insert(moved, leaf.part)

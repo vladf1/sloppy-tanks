@@ -262,7 +262,8 @@
         const camera = { position: [x, level + 14, z + 18], target: [x, level, z] };
         let red = [];
         let green = [];
-        const changed = () => red[0] - green[0] >= 15 && green[1] - red[1] >= 15;
+        // The water tints what it mirrors, so the probe shows as a swing from red to green.
+        const changed = () => red[0] - red[1] - (green[0] - green[1]) >= 30;
         try {
           const sample = async (color) => {
             await frame();

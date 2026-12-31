@@ -498,9 +498,9 @@ pub fn aim(
         return (rig.first_person.yaw, None);
     }
     let stick = (f64::from(input.aim_stick.0), f64::from(input.aim_stick.1));
-    if let Some(assisted) = view
-        .aim_assist
-        .aim(state, &rig.overhead, input.aim_mode, stick)
+    if let Some(assisted) =
+        view.aim_assist
+            .aim(state, &rig.overhead, rig.relief, input.aim_mode, stick)
     {
         if let Some((tx, tz)) = assisted.reticle {
             rig.track_aim(Vec3::new(tx as f32, 0.0, tz as f32), dt);

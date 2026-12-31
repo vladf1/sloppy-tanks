@@ -10,7 +10,7 @@ return function(test, shared, root)
 		local step
 		local services = {
 			WaitForChild = function()
-				return { Config = shared("Config") }
+				return { Config = shared("Config"), Relief = shared("Relief") }
 			end,
 			IsServer = function()
 				return true

@@ -8,6 +8,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 local PickupRules = require(Shared.PickupRules)
+local Relief = require(Shared.Relief)
 
 local Arena = require(script.Parent.Arena)
 local MapVisuals = require(script.Parent.MapVisuals)
@@ -42,7 +43,7 @@ local SMOKE_MARKER = Vector3.new(1.1, 0.35, -0.82) * 1.2
 -- built, moving its signal smoke to the drop's grenade.
 local function dress(model: Model)
 	local box = model.PrimaryPart :: BasePart
-	local place = CFrame.new(box.Position.X, 0, box.Position.Z) * box.CFrame.Rotation
+	local place = box.CFrame * CFrame.new(0, -box.Size.Y / 2, 0)
 	if MapVisuals.dressPickup(model:GetAttribute("Kind"), model, place) then
 		local attachment = box:FindFirstChildOfClass("Attachment")
 		if attachment then
@@ -61,8 +62,7 @@ local function crate(kind: string, at: Vector3, id: number): (Model, ParticleEmi
 	local box = Instance.new("Part")
 	box.Name = "Crate"
 	box.Size = size
-	box.CFrame = CFrame.new(at + Vector3.new(0, size.Y / 2, 0))
-		* CFrame.Angles(0, PickupRules.turn(id), 0)
+	box.CFrame = Relief.frame(at.X, at.Z, CFrame.Angles(0, PickupRules.turn(id), 0), size.Y / 2)
 	box.Color = if steel then STEEL else WOOD
 	box.Material = if steel then Enum.Material.DiamondPlate else Enum.Material.WoodPlanks
 	box.Anchored = true
@@ -231,7 +231,7 @@ local function collect(tank: Tanks.Tank, supply: Supply)
 	Tanks.notice(tank, label, stats.color, kind)
 	Effect:FireAllClients({
 		kind = "pickup",
-		position = supply.position,
+		position = Relief.lift(supply.position),
 		color = stats.color,
 		tankId = tank.id,
 	})

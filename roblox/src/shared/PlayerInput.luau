@@ -2,6 +2,7 @@
 -- Desktop controls (desktop/src/input.rs) and the per-tick command builder
 -- (render/src/presentation/input.rs). One client reads one state each frame.
 local Config = require(script.Parent.Config)
+local Relief = require(script.Parent.Relief)
 local GameData = require(script.Parent.GameData)
 local PlayerInput = {}
 
@@ -65,11 +66,7 @@ function PlayerInput.ground(view: CFrame, size: Vector2, point: Vector2): Vector
 	local slope = math.tan(math.rad(Config.Camera.fieldOfView) / 2)
 	local offset = (point - size / 2) * (2 * slope / size.Y)
 	local direction = view:VectorToWorldSpace(Vector3.new(offset.X, -offset.Y, -1))
-	if math.abs(direction.Y) < 1e-4 then
-		return nil
-	end
-	local t = (Config.Camera.aimPlaneHeight - view.Position.Y) / direction.Y
-	return if t >= 0 then view.Position + direction * t else nil
+	return Relief.pick(view.Position, direction, Config.Camera.aimPlaneHeight)
 end
 
 return PlayerInput

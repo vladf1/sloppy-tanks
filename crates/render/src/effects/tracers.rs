@@ -10,9 +10,11 @@ use sloppy_core::sim::data::TEAM_COLORS;
 use sloppy_core::sim::render_state::RenderShot;
 
 use super::pool::PoolBuffer;
-use super::projectiles::{PROJECTILE_CAPACITY, model_scale, shot_position};
+use super::projectiles::{PROJECTILE_CAPACITY, model_scale};
 use super::sparks::{glow, tracer_streak};
 use crate::color::hex_to_linear;
+use crate::presentation::shell_flight::{ShellFlights, ShellPose};
+use crate::relief::Relief;
 
 /// How hot a tracer burns over its team's color, and the white it adds. The color says
 /// whose shell it is: nothing else may tint it, not even smoke, which as added light
@@ -65,6 +67,7 @@ fn tracer(kind: Weapon) -> Option<(f32, f32, f32)> {
 /// the model's own small plume was too little of to see from overhead.
 fn motor_flare(
     streaks: &mut PoolBuffer,
+    relief: Relief,
     position: Vec3,
     direction: Vec3,
     shot: &RenderShot,
@@ -75,8 +78,9 @@ fn motor_flare(
     let close = CLOSE_HALO + (1.0 - CLOSE_HALO) * far;
     // It flutters with the distance flown, at one rate.
     let flutter = 1.0 + MOTOR_FLUTTER * (position.dot(direction) * MOTOR_WAVES).sin();
-    tracer_streak(
+    laid_streak(
         streaks,
+        relief,
         nozzle,
         direction,
         MOTOR_WIDTH * scale * close,
@@ -85,10 +89,27 @@ fn motor_flare(
     );
     glow(
         streaks,
-        nozzle - direction * (MOTOR_GLARE_BACK * scale),
+        relief.lower(nozzle - direction * (MOTOR_GLARE_BACK * scale)),
         MOTOR_GLARE * scale * close * flutter,
         MOTOR_HOT,
     );
+}
+
+/// A tracer streak where the shell really is: the streak pool is raised over the ground
+/// under each streak's middle, so it is written that much lower.
+fn laid_streak(
+    streaks: &mut PoolBuffer,
+    relief: Relief,
+    head: Vec3,
+    direction: Vec3,
+    width: f32,
+    length: f32,
+    tint: [f32; 4],
+) {
+    let middle = head - direction * (length * 0.5);
+    let laid = relief.lower_slope(middle, direction);
+    let head = relief.lower(middle) + laid * (length * 0.5);
+    tracer_streak(streaks, head, laid, width, length, tint);
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +138,7 @@ impl Tracers {
     pub fn update(
         &mut self,
         shots: &[RenderShot],
+        flights: &ShellFlights,
         alpha: f64,
         eye: Option<Vec3>,
         streaks: &mut PoolBuffer,
@@ -130,22 +152,22 @@ impl Tracers {
             if speed <= 0.0 {
                 continue;
             }
-            let direction = Vec3::new((shot.vx / speed) as f32, 0.0, (shot.vz / speed) as f32);
-            let position = shot_position(shot, alpha);
+            let ShellPose { position, slope } = flights.pose(shot, alpha);
+            let direction = Vec3::new((shot.vx / speed) as f32, slope, (shot.vz / speed) as f32);
             // 0 beside the eye, 1 from overhead.
             let far = eye.map_or(1.0, |eye| {
                 let [near, clear] = CLOSE_VIEW;
                 ((position.distance(eye) - near) / (clear - near)).clamp(0.0, 1.0)
             });
             let Some((length, width, head)) = tracer(shot.weapon) else {
-                motor_flare(streaks, position, direction, shot, far);
+                motor_flare(streaks, flights.relief, position, direction, shot, far);
                 continue;
             };
             let start = match self.starts.iter_mut().find(|(id, _)| *id == shot.id) {
                 Some((_, start)) => {
                     // A bounce leaves the start off the shell's line: start over.
                     let back = position - *start;
-                    if back.normalize_or_zero().dot(direction) < 0.9 {
+                    if back.normalize_or_zero().dot(direction) < 0.9 * direction.length() {
                         *start = position;
                     }
                     *start
@@ -161,15 +183,18 @@ impl Tracers {
             let width = (width + speed as f32 * WIDTH_PER_SPEED)
                 * (CLOSE_WIDTH + (1.0 - CLOSE_WIDTH) * far);
             let [r, g, b] = self.colors[shot.team.index()];
-            tracer_streak(
+            laid_streak(
                 streaks,
+                flights.relief,
                 position,
                 direction,
                 width,
                 length,
                 [r, g, b, TRACER_OPACITY],
             );
-            let burning = position - direction * (SHELL_BASE * (1.0 - far));
+            let burning = flights
+                .relief
+                .lower(position - direction * (SHELL_BASE * (1.0 - far)));
             let halo = head * (CLOSE_HALO + (1.0 - CLOSE_HALO) * far);
             glow(streaks, burning, halo, [r, g, b, HALO_OPACITY]);
             glow(streaks, burning, head * 0.35, HEAD_WHITE);
@@ -198,13 +223,14 @@ mod tests {
 
     #[test]
     fn tracers_grow_from_the_muzzle_and_missiles_burn_their_motor() {
+        let level = ShellFlights::default();
         let mut tracers = Tracers::default();
         let mut streaks = PoolBuffer::new(64);
         let shots = [
             shell(1, Weapon::Standard, 0.0),
             shell(2, Weapon::Rocket, 0.0),
         ];
-        tracers.update(&shots, 1.0, None, &mut streaks);
+        tracers.update(&shots, &level, 1.0, None, &mut streaks);
         assert_eq!(
             streaks.len(),
             5,
@@ -213,13 +239,13 @@ mod tests {
         let first = streaks.records()[0].world().y_axis.length();
         streaks.clear();
         let shots = [shell(1, Weapon::Standard, 2.0)];
-        tracers.update(&shots, 1.0, None, &mut streaks);
+        tracers.update(&shots, &level, 1.0, None, &mut streaks);
         let grown = streaks.records()[0].world().y_axis.length();
         assert!(
             grown > first && (grown - 2.0).abs() < 1e-4,
             "{first} {grown}"
         );
-        tracers.update(&[], 1.0, None, &mut streaks);
+        tracers.update(&[], &level, 1.0, None, &mut streaks);
         assert!(tracers.starts.is_empty());
     }
 }

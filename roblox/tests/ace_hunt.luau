@@ -23,6 +23,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		CombatRecord = shared("CombatRecord"),
 		Solo = shared("Solo"),
 		WreckFire = shared("WreckFire"),
+		Relief = shared("Relief"),
 		TankFinish = { apply = noop },
 		Net = {
 			remote = function(name)

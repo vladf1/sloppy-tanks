@@ -21,6 +21,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BlastLook = require(Shared.BlastLook)
 local Config = require(Shared.Config)
+local Relief = require(Shared.Relief)
 
 local M = Config.M
 local BlastDebris = {}
@@ -281,6 +282,15 @@ local function step(dt: number)
 		local rest = p.size * (if p.plate then BlastLook.PLATE_REST * 2 else BlastLook.CHIP_REST)
 		p.x += p.vx * dt
 		p.z += p.vz * dt
+		if Relief.active then
+			-- Its floor follows the slope it is thrown over: a flying piece keeps its place
+			-- in the air, a sliding one keeps to the ground.
+			local ground = Relief.height(p.x * M, p.z * M) / M
+			if p.vy ~= 0 then
+				p.y += p.ground - ground
+			end
+			p.ground = ground
+		end
 		if p.vy == 0 and p.y <= rest then
 			-- On the ground: it slides to a stop.
 			p.vx *= keep

@@ -42,6 +42,9 @@ export type Budget = {
 	sceneryTuftDensity: number,
 	-- Whether menu dialogs enable Lighting BlurEffect.
 	dialogBlur: boolean,
+	-- Whether untouched houses' pieces stay in memory (about 90 MB on the Neighborhood)
+	-- once fetched, to break in a tenth of a second. Read back from disk, it takes 0.4 s.
+	keepHousePieces: boolean,
 }
 
 local BUDGETS: { [Name]: Budget } = {
@@ -61,6 +64,7 @@ local BUDGETS: { [Name]: Budget } = {
 		wreckChar = true,
 		sceneryTuftDensity = 1,
 		dialogBlur = true,
+		keepHousePieces = true,
 	},
 	medium = {
 		name = "medium",
@@ -78,6 +82,7 @@ local BUDGETS: { [Name]: Budget } = {
 		wreckChar = false,
 		sceneryTuftDensity = 0.45,
 		dialogBlur = true,
+		keepHousePieces = false,
 	},
 	low = {
 		name = "low",
@@ -95,6 +100,7 @@ local BUDGETS: { [Name]: Budget } = {
 		wreckChar = false,
 		sceneryTuftDensity = 0.15,
 		dialogBlur = false,
+		keepHousePieces = false,
 	},
 }
 

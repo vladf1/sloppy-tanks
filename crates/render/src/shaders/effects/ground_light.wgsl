@@ -2,6 +2,7 @@
 // there (`BlendMode::Brighten`: drawn × (1 + this)), so it takes the ground's own colour
 // and texture, in the sun or in shade, and covers nothing. The mesh is a unit quad
 // facing up. Tint = the light's linear HDR colour under the fire and its strength.
+// Data.x = how much farther (m) in front of the ground it is drawn, over tall planting.
 // How far (m) it is drawn in front of the ground it lies on.
 const GROUND_LIGHT_NEARER: f32 = 0.12;
 // How fast the light falls off from the fire, over its radius squared.
@@ -10,7 +11,8 @@ const GROUND_LIGHT_FALLOFF: f32 = 6.0;
 fn effect_world(w: ptr<function, EffectWorld>, v: EffectVertex) {
     // A little nearer the eye along its own sight line, so ruts, kerbs and turf that
     // rise through the plane never cut the light along an edge.
-    (*w).position += normalize(frame.camera_position.xyz - (*w).position) * GROUND_LIGHT_NEARER;
+    (*w).position += normalize(frame.camera_position.xyz - (*w).position)
+        * (GROUND_LIGHT_NEARER + v.instance_data.x);
 }
 
 fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {

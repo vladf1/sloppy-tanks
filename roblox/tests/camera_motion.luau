@@ -31,6 +31,7 @@ return function(test, shared, root)
 		}
 		local modules = {
 			Config = config,
+			Relief = shared("Relief"),
 			Driving = shared("Driving"),
 			Look = { seatAtmosphere = noop },
 			TankModel = {
@@ -57,7 +58,7 @@ return function(test, shared, root)
 			},
 		}
 		local camera = { ViewportSize = r.Vector2.new(1280, 720), WorldToViewportPoint = noop }
-		local client = { Controls = controls }
+		local client = { Controls = controls, Guns = { lay = noop, lineHeight = noop } }
 		local env = table.clone(r)
 		env.game = {
 			GetService = function(_, name)

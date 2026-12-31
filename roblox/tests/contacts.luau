@@ -62,6 +62,7 @@ return function(test, shared, root)
 					return { FireAllClients = send }
 				end,
 			},
+			Relief = shared("Relief"),
 			TankModel = {},
 			Tow = {},
 			Buildings = {},

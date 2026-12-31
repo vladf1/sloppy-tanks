@@ -143,7 +143,7 @@ function HouseFall.settle(
 	local root = piece.root
 	if
 		tip(root, age)
-		or root.AssemblyCenterOfMass.Y < WEDGE_HEIGHT * M
+		or root.AssemblyCenterOfMass.Y - center.Y < WEDGE_HEIGHT * M
 		or root.AssemblyLinearVelocity.Magnitude > WEDGE_SPEED * M
 	then
 		return nil
@@ -156,7 +156,7 @@ function HouseFall.settle(
 			math.abs(cf.ZVector.Y)
 		)
 			:Dot(part.Size) / 2
-		if part.Position.Y - extent <= WEDGE_FOOT * M then
+		if part.Position.Y - center.Y - extent <= WEDGE_FOOT * M then
 			return nil
 		end
 	end

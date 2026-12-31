@@ -9,6 +9,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Motion = require(Shared.CoverMotion)
+local Relief = require(Shared.Relief)
 local Arena = require(script.Parent.Arena)
 local Tanks = require(script.Parent.Tanks)
 
@@ -53,6 +54,7 @@ type Body = {
 	cover: Arena.CoverState,
 	model: Model,
 	root: BasePart,
+	hit: BasePart?, -- on rolling ground, its copy on the rules' level plane
 	parts: { BasePart },
 	lastPose: CFrame,
 	home: CFrame, -- the root where the arena built it
@@ -90,7 +92,7 @@ end
 -- Joins a part drawn onto the body (the original's dressed mesh, possibly after it
 -- moved) to its body, placed as it would sit on the body where it was built.
 local function join(body: Body, part: BasePart)
-	if part == body.root or table.find(body.parts, part) then
+	if part == body.root or part == body.hit or table.find(body.parts, part) then
 		return
 	end
 	part.Anchored = body.anchored
@@ -140,6 +142,7 @@ local function setup(cover: Arena.CoverState): Body?
 		cover = cover,
 		model = model,
 		root = root,
+		hit = if Relief.active then model:FindFirstChild("Hit") :: BasePart? else nil,
 		parts = { root },
 		lastPose = root.CFrame,
 		home = root.CFrame,
@@ -199,7 +202,7 @@ Arena.beforeBreak = function(cover)
 	if body.connection then
 		body.connection:Disconnect()
 	end
-	cover.position = body.root.CFrame:PointToWorldSpace(body.middle)
+	cover.position = Relief.level(body.root.CFrame:PointToWorldSpace(body.middle))
 	for _, part in body.parts do
 		if part.Parent then
 			for _, child in part:GetChildren() do
@@ -267,7 +270,7 @@ function MovableCover.hit(cover: Arena.CoverState, weapon: string, velocity: Vec
 		return
 	end
 	local strength = SHELL_IMPULSE[weapon] or DEFAULT_SHELL_IMPULSE
-	shove(body, flat.Unit * strength, at)
+	shove(body, flat.Unit * strength, Relief.lift(at))
 end
 
 -- A blast of `power` (its damage) and `radius` (studs) at `position` (studs).
@@ -281,7 +284,7 @@ function MovableCover.blast(position: Vector3, radius: number, power: number)
 		if not body.cover.alive then
 			continue
 		end
-		local middle = body.root.CFrame:PointToWorldSpace(body.middle) / M
+		local middle = Relief.level(body.root.CFrame:PointToWorldSpace(body.middle)) / M
 		local dx = middle.X - position.X / M
 		local dz = middle.Z - position.Z / M
 		local dy = math.max(0, middle.Y - BLAST_HEIGHT)
@@ -302,7 +305,7 @@ function MovableCover.blast(position: Vector3, radius: number, power: number)
 			middle.Y + LEVER * 0.5,
 			middle.Z - nz * LEVER - nx * LEVER * 0.5
 		)
-		shove(body, Vector3.new(nx * impulse, rise, nz * impulse), point * M)
+		shove(body, Vector3.new(nx * impulse, rise, nz * impulse), Relief.lift(point * M))
 	end
 end
 
@@ -435,7 +438,7 @@ local function step(dt: number)
 			root.AssemblyLinearVelocity = (across + Vector3.new(0, math.min(v.Y, maxRise), 0))
 				* (M / (1 + linearDrag * dt))
 			root.AssemblyAngularVelocity /= 1 + angularDrag * dt
-			if root.Position.Y < -LOST_DEPTH * M then
+			if Relief.level(root.Position).Y < -LOST_DEPTH * M then
 				-- Fallen through the world: it stands where the arena built it.
 				root.AssemblyLinearVelocity = Vector3.zero
 				root.AssemblyAngularVelocity = Vector3.zero
@@ -450,7 +453,10 @@ local function step(dt: number)
 				changed(cover)
 			end
 			body.lastPose = root.CFrame
-			cover.position = root.CFrame:PointToWorldSpace(body.middle)
+			cover.position = Relief.level(root.CFrame:PointToWorldSpace(body.middle))
+			if body.hit then
+				body.hit.CFrame = root.CFrame + (Relief.level(root.Position) - root.Position)
+			end
 			if changed then
 				changed(cover)
 			end

@@ -121,7 +121,7 @@ return function(test, shared, root)
 			models[i] = {}
 			covers[i] = if scenario.covers
 				then scenario.covers[i]
-				else { kind = "House", x = i, z = 0, turn = 0, hp = 100 }
+				else { kind = "House", x = i, y = 0, z = 0, turn = 0, hp = 100 }
 		end
 		local function noop() end
 		local function yes()
@@ -144,6 +144,7 @@ return function(test, shared, root)
 			Buildings = shared("Buildings"),
 			Config = config,
 			Layout = layout,
+			Relief = shared("Relief"),
 			Look = { apply = noop },
 			Net = {
 				remote = function()

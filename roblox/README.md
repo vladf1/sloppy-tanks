@@ -6,7 +6,7 @@ here is built, linted or tested by the repository's `bun run check`, and nothing
 layout, the Neighborhood's scenery, the water, the balance, the map rules, the bots'
 profiles, the cameras, feedback timing and every mesh and texture are generated from
 `crates/core`, `crates/render` and `crates/web` by `tools/export-levels` (`src/shared/LevelData.luau`,
-`NeighborhoodData.luau`, `GameData.luau`, `src/meshes/`), and the rest of
+`NeighborhoodData.luau`, `ReliefData.luau`, `GameData.luau`, `src/meshes/`), and the rest of
 the rules are ported by hand, each module naming its source.
 
 ## What it plays
@@ -15,7 +15,7 @@ Team Battle: six a side, players first and bots filling the seats, first to 100 
 higher score after five minutes, next-kill overtime on a timed tie. The four maps are
 Pine Village (destructible trees, fences, cottages and the watchtower), Harbor Havoc (container
 rows with breakable cargo plugs), Dusty Dig (rock islands, dragon's teeth, hedgehogs and
-crate-plugged cuts) and the Neighborhood (suburban streets, houses and yard walls), each with
+crate-plugged cuts) and the Neighborhood (suburban streets, houses and yard walls on a hillside), each with
 exploding drums. Set the server's Workspace attribute `Level` to Village, Harbor,
 Quarry or Neighborhood to keep every round on that map for testing. Skipper, Bruiser
 and Big Rig; Standard,
